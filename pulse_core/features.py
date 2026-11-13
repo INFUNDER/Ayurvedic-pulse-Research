@@ -48,7 +48,7 @@ def morphology_features(t_ms, wave):
     apg = np.gradient(vpg, dt)
 
     sp = int(np.argmax(wave[: int(0.6 * len(wave))]))  # systolic peak
-    f["rise_time_ms"] = t_ms[sp]
+    f["rise_time_ms"] = t_ms[sp]  # from the intersecting-tangent foot (beats.tangent_foot)
     f["crest_time_ratio"] = t_ms[sp] / ibi_ms
     above = np.flatnonzero(wave >= 0.5)
     f["width_50_ms"] = (above[-1] - above[0]) * dt * 1000 if len(above) else np.nan

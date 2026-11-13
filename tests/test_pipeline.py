@@ -7,7 +7,8 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pulse_core import PipelineConfig, load_session, run_pipeline  # noqa: E402
-from pulse_core.preprocess import cancel_contact_force  # noqa: E402
+from pulse_core.beats import tangent_foot  # noqa: E402
+from pulse_core.preprocess import cancel_contact_force, lowpass  # noqa: E402
 from pulse_core.pressure import pressure_sweep_calibration  # noqa: E402
 from pulse_core.synth import SubjectParams, clean_pulse, make_session, oscillometric_gain  # noqa: E402
 
@@ -40,6 +41,20 @@ def test_motion_bursts_get_rejected():
     s2, _ = make_session(duration_s=90, seed=5, motion_bursts=8, force_events=0)
     noisy_rate = run_pipeline(s2).channels[0].acceptance
     assert noisy_rate < clean_rate
+
+
+def test_tangent_foot_is_stable_under_noise():
+    """The upstroke-tangent foot must wander far less under noise than the lowest trough sample."""
+    argmin = lambda x, lo, p: lo + int(np.argmin(x[lo:p + 1]))
+    for seed in range(6):
+        rng = np.random.default_rng(seed)
+        p = SubjectParams.random(rng)
+        pulse, _, peaks = clean_pulse(int(60 * FS), FS, p, rng)
+        noisy = lowpass(pulse + rng.normal(0, 0.05 * np.ptp(pulse), len(pulse)), FS, 8 * p.hr_bpm / 60, order=4)
+        feet = lambda x, fn: np.array([fn(x, peaks[i - 1] + 1, peaks[i]) for i in range(1, len(peaks))])
+        jitter_ms = lambda fn: np.mean(np.abs(feet(noisy, fn) - feet(pulse, fn))) / FS * 1000
+        assert jitter_ms(tangent_foot) < 10, seed
+        assert jitter_ms(tangent_foot) < 0.5 * jitter_ms(argmin), seed
 
 
 def test_force_canceller_keeps_the_pulse():
