@@ -85,18 +85,34 @@ class SubjectTemplate:
             self.wave = (1 - self.alpha) * self.wave + self.alpha * b
 
 
+def _nearest_dist(peaks, op):
+    idx = np.clip(np.searchsorted(op, peaks), 1, len(op) - 1) if len(op) > 1 else np.zeros(len(peaks), int)
+    return np.minimum(np.abs(op[idx] - peaks), np.abs(op[np.maximum(idx - 1, 0)] - peaks))
+
+
 def cross_channel_agreement(peaks, other_peaks, fs, tol_s=0.08):
-    """For each peak, does any other usable channel have a peak within +-tol?"""
+    """
+    For each peak, does any other usable channel have a peak within +-tol?
+    Each pair of channels may differ by one constant offset: at the wrist a site with a
+    strong second wave can have its tallest peak on that wave instead of the first one,
+    so its peaks sit a fixed ~0.2-0.4 s away from the other sites' (seen on the real band,
+    2026-12-11). That is a difference in fiducial, not a missing beat, so the best constant
+    shift (within half a beat) is removed before comparing. Aligned channels pick shift 0.
+    """
     if not other_peaks:
         return np.ones(len(peaks), bool)
     tol = tol_s * fs
+    half_ibi = 0.5 * np.median(np.diff(peaks)) if len(peaks) > 2 else 0.0
     ok = np.zeros(len(peaks), bool)
     for op in other_peaks:
         if len(op) == 0:
             continue
-        idx = np.clip(np.searchsorted(op, peaks), 1, len(op) - 1) if len(op) > 1 else np.zeros(len(peaks), int)
-        d = np.minimum(np.abs(op[idx] - peaks), np.abs(op[np.maximum(idx - 1, 0)] - peaks))
-        ok |= d <= tol
+        best = _nearest_dist(peaks, op) <= tol
+        for sh in np.arange(-half_ibi, half_ibi + 1, max(1.0, 0.01 * fs)):
+            m = _nearest_dist(peaks + sh, op) <= tol
+            if m.sum() > 1.2 * best.sum():   # only a clearly better alignment replaces shift 0
+                best = m
+        ok |= best
     return ok
 
 

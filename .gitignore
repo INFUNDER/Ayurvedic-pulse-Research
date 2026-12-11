@@ -8,3 +8,4 @@ results/
 # human recordings stay local (privacy); clinical downloads are re-fetchable
 data/sessions/
 data/vitaldb_clinical/
+data/hw_check/

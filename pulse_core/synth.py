@@ -71,13 +71,15 @@ def oscillometric_gain(force, f_opt, width=0.6):
 
 
 def make_session(duration_s=120, fs=100.0, seed=0, snr_db=20.0, wander=1.0, force_events=4,
-                 motion_bursts=3, dropouts=True, params=None, base_pulse=None):
+                 motion_bursts=3, dropouts=True, params=None, base_pulse=None, fsr_pulse_frac=0.02):
     """
     Returns (Session, truth) where truth has the clean pulsatile signal per channel,
     systolic peak indices (from channel 0) and the subject parameters.
 
     base_pulse: optional real clean PPG at `fs` (e.g. VitalDB) used instead of the
     Gaussian beat model; its peaks become the ground truth.
+    fsr_pulse_frac: size of the arterial pressure pulse the FSR picks up, as a
+    fraction of the optimal force (the real value on the wristband is unknown).
     """
     rng = np.random.default_rng(seed)
     p = params or SubjectParams.random(rng)
@@ -113,7 +115,7 @@ def make_session(duration_s=120, fs=100.0, seed=0, snr_db=20.0, wander=1.0, forc
         sig_pow = np.var(clean_ac)
         ppg_pct = ppg_pct + rng.normal(0, np.sqrt(sig_pow / 10 ** (snr_db / 10)), n)
         ir.append(dc * (1 - ppg_pct / 100.0))  # IR counts fall in systole
-        fsr.append(site_force + 0.02 * p.f_opt * pulse + rng.normal(0, 4, n))
+        fsr.append(site_force + fsr_pulse_frac * p.f_opt * pulse + rng.normal(0, 4, n))
     ir, fsr = np.array(ir), np.array(fsr)
 
     for _ in range(motion_bursts):  # gross motion: shared shape, site-specific gain

@@ -31,7 +31,7 @@
 #include <Wire.h>
 #include "MAX30105.h"
 
-// #define USE_ADS1115
+#define USE_ADS1115   // FSRs go through the ADS1115 (A0-A2) on this build
 #ifdef USE_ADS1115
 #include <Adafruit_ADS1X15.h>
 Adafruit_ADS1115 ads;

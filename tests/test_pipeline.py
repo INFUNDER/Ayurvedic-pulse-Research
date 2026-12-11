@@ -26,6 +26,39 @@ def test_hr_tracking_across_subjects():
         assert abs(np.median(res.hr_track.hr_bpm) - _true_hr(truth)) < 3, seed
 
 
+def test_half_rate_guard_does_not_harm_normal_subjects():
+    """The optional half-heart-rate guard must not pull normal subjects off their heart rate."""
+    for seed in range(6):
+        s, truth = make_session(duration_s=60, seed=seed)
+        res = run_pipeline(s, PipelineConfig(subharmonic_kappa=0.25))
+        assert abs(np.median(res.hr_track.hr_bpm) - _true_hr(truth)) < 3, seed
+
+
+def test_octave_check_catches_double_rate_lock():
+    """A pulse whose second wave dominates the spectrum must still be tracked at the true rate."""
+    from pulse_core.hr_tracker import track_heart_rate
+    rng = np.random.default_rng(0)
+    t = np.arange(int(60 * FS)) / FS
+    f0 = 80 / 60
+    x = 0.6 * np.sin(2 * np.pi * f0 * t) + np.sin(2 * np.pi * 2 * f0 * t + 0.6) + rng.normal(0, 0.1, len(t))
+    sig = np.vstack([x, x, x])
+    assert abs(np.median(track_heart_rate(sig, FS, octave_check=0).hr_bpm) - 160) < 3  # the failure
+    assert abs(np.median(track_heart_rate(sig, FS).hr_bpm) - 80) < 3                     # fixed by default
+
+
+def test_dosha_estimate_needs_clean_sites_and_sums_to_100():
+    from pulse_core.dosha import DOSHAS, DoshaModel, classical_estimate, session_features
+    s, _ = make_session(duration_s=60, seed=2)
+    out = classical_estimate(run_pipeline(s))
+    assert out.quality == "good" and abs(sum(out.composition.values()) - 100) < 1e-6
+    s.ir[:] = 500.0  # no skin contact: nothing to classify
+    assert classical_estimate(run_pipeline(s)).quality == "insufficient"
+    feats = [session_features(run_pipeline(make_session(duration_s=40, seed=k)[0]))[0] for k in range(6)]
+    comps = np.array([[50, 30, 20], [20, 50, 30], [30, 20, 50]] * 2, float)
+    pred = DoshaModel(["hr_bpm", "cvnn_pct", "rise_time_ms"]).fit(feats, comps).predict(feats)
+    assert pred.shape == (6, len(DOSHAS)) and np.allclose(pred.sum(axis=1), 100)
+
+
 def test_accepted_beats_are_clean_and_hr_is_right():
     s, truth = make_session(duration_s=90, seed=3, snr_db=15, motion_bursts=4)
     res = run_pipeline(s)

@@ -32,6 +32,7 @@ from .quality import SubjectTemplate, assess_beats
 @dataclass
 class PipelineConfig:
     hr_range: tuple = (40, 180)
+    subharmonic_kappa: float = 0.0     # half-heart-rate guard (try 0.25); off until checked on ECG-referenced data
     use_force_cancellation: bool = True
     adaptive_filter: bool = True       # False -> fixed 0.5-10 Hz band-pass (v1 behaviour)
     use_wavelet: bool = True
@@ -108,7 +109,7 @@ def run_pipeline(session: Session, config: PipelineConfig = None,
     C, N = session.ir.shape
 
     pulsatile, _ = to_pulsatile(session.ir, fs)
-    hr = track_heart_rate(pulsatile, fs, session.valid, cfg.hr_range)
+    hr = track_heart_rate(pulsatile, fs, session.valid, cfg.hr_range, subharmonic_kappa=cfg.subharmonic_kappa)
 
     stage = []
     for c in range(C):

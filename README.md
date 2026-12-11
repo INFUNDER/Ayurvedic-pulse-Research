@@ -54,6 +54,24 @@ Recording with the band (after flashing `firmware/nadi_tri_sensor`):
 ../venv/bin/python scripts/analyze_session.py data/sessions/S01_sweep_*.csv --sweep
 ```
 
+Whole chain for one person (put the band on first; the board restarts and sets its
+LED gain on the worn band):
+
+```bash
+../venv/bin/python scripts/classify_session.py --record 120 --subject S01   # record -> clean -> features -> dosha
+../venv/bin/python scripts/classify_session.py data/sessions/S01_rest_*.csv  # an existing recording
+```
+
+The dosha step (`pulse_core/dosha.py`) uses classical Nadi rules (Vega, Tala, Gati,
+Sthana) until labels exist. They are **not validated**. With labelled sessions
+(CCRAS prakriti scale or a vaidya's V/P/K split, see `data/dosha_labels_template.csv`):
+
+```bash
+../venv/bin/python scripts/train_dosha_model.py data/dosha_labels.csv   # leave-one-subject-out score, then models/dosha_model.json
+```
+
+`classify_session.py` uses `models/dosha_model.json` automatically once it exists.
+
 In code:
 
 ```python
