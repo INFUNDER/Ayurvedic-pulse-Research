@@ -16,7 +16,7 @@
  * LOCKS so the gain never changes mid-recording (that would add steps).
  *
  * Wiring (change the constants below to match your harness):
- *   I2C SDA=21, SCL=22 -> TCA9548A @0x70, MAX30102 (0x57) on mux channels 0,1,2
+ *   I2C SDA=21, SCL=22 (prototype #2: 26, 25) -> TCA9548A @0x70, MAX30102 (0x57) on mux channels 0,1,2
  *   FSR402: 3V3 -- FSR -- pin -- 10k -- GND   (more force -> higher reading)
  *   Default FSR pins are ADC1 (34, 35, 32) so they keep working if WiFi is enabled.
  *   If your FSRs go through an ADS1115 instead, uncomment USE_ADS1115.
@@ -24,14 +24,13 @@
  * Libraries: "SparkFun MAX3010x Pulse and Proximity Sensor Library"
  *            (+ "Adafruit ADS1X15" only when USE_ADS1115 is defined)
  *
- * NOTE: compiles for "ESP32 Dev Module" (esp32 core 3.3.11, both FSR variants) but
- * has not been run on the hardware yet - check the first '# sensor ...' lines of
- * output before recording.
+ * Board: "ESP32 Dev Module" (esp32 core 3.3.11). Runs on prototype 1 and 2. After
+ * uploading, the first '# sensor ...' lines at 115200 baud show which parts answer.
  */
 #include <Wire.h>
 #include "MAX30105.h"
 
-// #define USE_ADS1115
+#define USE_ADS1115   // FSRs go through the ADS1115 (A0-A2) on this build
 #ifdef USE_ADS1115
 #include <Adafruit_ADS1X15.h>
 Adafruit_ADS1115 ads;
@@ -40,7 +39,9 @@ Adafruit_ADS1115 ads;
 // ---------------- configuration ----------------
 const uint32_t BAUD = 115200;          // 100 Hz x ~75 chars fits; raise to 460800 for 200 Hz
 const uint32_t OUTPUT_HZ = 100;
-const int SDA_PIN = 21, SCL_PIN = 22;
+// Both prototypes use the same firmware: at start-up each {SDA, SCL} pair is tried
+// and the one where the TCA9548A answers is used. #1 = 21/22, #2 = 26/25.
+const int I2C_PINS[][2] = {{21, 22}, {26, 25}, {25, 26}};
 const uint8_t TCA_ADDR = 0x70;
 const uint8_t MUX_CH[3] = {0, 1, 2};   // Vata (index), Pitta (middle), Kapha (ring)
 const int FSR_PIN[3] = {34, 35, 32};   // ESP32 ADC1 pins (ignored with USE_ADS1115)
@@ -72,6 +73,20 @@ void tcaSelect(uint8_t ch) {
 bool i2cPresent(uint8_t addr) {
   Wire.beginTransmission(addr);
   return Wire.endTransmission() == 0;
+}
+
+// Returns true once the TCA9548A answers on one of the I2C_PINS pairs.
+bool startI2C() {
+  for (auto &p : I2C_PINS) {
+    Wire.end();
+    Wire.begin(p[0], p[1]);
+    Wire.setClock(400000);
+    Wire.beginTransmission(TCA_ADDR);
+    bool ok = Wire.endTransmission() == 0;
+    Serial.printf("# i2c SDA=%d SCL=%d: TCA9548A %s\n", p[0], p[1], ok ? "found" : "no answer");
+    if (ok) return true;
+  }
+  return false;
 }
 
 void setLed(int i, uint8_t amp) {
@@ -143,8 +158,7 @@ void autoGain() {
 void setup() {
   Serial.begin(BAUD);
   delay(1000);
-  Wire.begin(SDA_PIN, SCL_PIN);
-  Wire.setClock(400000);
+  bool tcaOk = startI2C();
 
 #ifdef USE_ADS1115
   if (!ads.begin()) Serial.println("# [FAIL] ADS1115 not found at 0x48");
@@ -155,7 +169,7 @@ void setup() {
   analogSetAttenuation(ADC_11db);        // ~0-3.3 V range
 #endif
 
-  if (!i2cPresent(TCA_ADDR)) {
+  if (!tcaOk) {
     Serial.println("# [FAIL] TCA9548A not found at 0x70 - check wiring");
     while (true) delay(1000);
   }

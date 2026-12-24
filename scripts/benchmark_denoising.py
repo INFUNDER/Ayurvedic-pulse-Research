@@ -15,6 +15,12 @@ Methods (ablation ladder)
   adaptive+sqi    + subject template / robust beat quality
   full            + FSR contact-force cancellation
 
+Feature errors are measured against an ensemble beat built from the clean
+signal with each method's own foot definition: v1 keeps its lowest-sample
+foot, the adaptive pipeline uses the intersecting-tangent foot
+(pulse_core.beats.tangent_foot). Detection, purity, yield and HR do not
+depend on this choice.
+
 Usage:  python scripts/benchmark_denoising.py [--subjects 20] [--no-vitaldb]
 """
 import argparse
@@ -29,6 +35,7 @@ from scipy.signal import find_peaks, resample_poly
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pulse_core import PipelineConfig, run_pipeline  # noqa: E402
 from pulse_core.adaptive_filter import fixed_bandpass  # noqa: E402
+from pulse_core.beats import tangent_foot  # noqa: E402
 from pulse_core.features import ensemble_beat, morphology_features  # noqa: E402
 from pulse_core.quality import normalise_beat  # noqa: E402
 from pulse_core.synth import make_session  # noqa: E402
@@ -114,26 +121,32 @@ def evaluate(x, peaks, feet, accepted, truth, fs):
     }
 
 
-def truth_reference(truth, fs):
-    """Ground-truth ensemble beat, using the same foot definition as the pipeline."""
+def truth_reference(truth, fs, foot="tangent"):
+    """
+    Ground-truth ensemble beat from the clean signal, with the given foot
+    definition ('tangent' = pipeline, 'argmin' = v1). Returns a new dict.
+    """
     clean, pk = truth["clean"][0], truth["peaks"]
-    feet = np.array([pk[i - 1] + int(np.argmin(clean[pk[i - 1]:pk[i] + 1])) for i in range(1, len(pk))])
+    if foot == "tangent":
+        feet = np.array([tangent_foot(clean, pk[i - 1] + 1, pk[i]) for i in range(1, len(pk))])
+    else:
+        feet = np.array([pk[i - 1] + int(np.argmin(clean[pk[i - 1]:pk[i] + 1])) for i in range(1, len(pk))])
     t_ms, ens, _ = ensemble_beat(clean, feet, np.ones(len(feet) - 1, bool), fs)
-    truth["ensemble"] = ens
-    truth["features"] = morphology_features(t_ms, ens)
-    return truth
+    return {**truth, "ensemble": ens, "features": morphology_features(t_ms, ens)}
 
 
 def run_case(session, truth):
-    truth = truth_reference(truth, session.fs)
+    refs = {foot: truth_reference(truth, session.fs, foot) for foot in ("argmin", "tangent")}
     rows = {}
     for name, cfg in METHODS.items():
         if cfg is None:
             x, peaks, feet, acc = v1_baseline(session)
+            ref = refs["argmin"]
         else:
             ch = run_pipeline(session, cfg).channels[0]
             x, peaks, feet, acc = ch.clean, ch.peaks, ch.feet, ch.table["accepted"]
-        rows[name] = evaluate(x, peaks, feet, acc, truth, session.fs)
+            ref = refs["tangent"]
+        rows[name] = evaluate(x, peaks, feet, acc, ref, session.fs)
     return rows
 
 

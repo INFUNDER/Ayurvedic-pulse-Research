@@ -59,7 +59,11 @@ transfer between people.
 4. **HR-tracking filter + wavelet** (`adaptive_filter`): high-pass at
    0.5·f0(t), BayesShrink wavelet, low-pass at 8·f0(t), all zero-phase.
 5. **HR-informed beat detection** (`beats`): local amplitude envelope and
-   expected IBI instead of global thresholds.
+   expected IBI instead of global thresholds. The beat foot is the
+   intersecting-tangent point (tangent at the steepest upstroke meets the
+   preceding minimum), not the lowest sample, which wanders on the flat
+   trough under noise. Rise time and the other timing features are measured
+   from this foot.
 6. **Subject-adaptive beat quality** (`quality`): template bootstrapped from
    the most self-similar beats and updated with accepted beats only. Each
    beat is rejected for: dropout, implausible IBI (<0.6× or >1.6× expected:

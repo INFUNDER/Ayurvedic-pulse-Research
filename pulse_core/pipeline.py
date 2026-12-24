@@ -32,6 +32,7 @@ from .quality import SubjectTemplate, assess_beats
 @dataclass
 class PipelineConfig:
     hr_range: tuple = (40, 180)
+    subharmonic_kappa: float = 0.0     # half-heart-rate guard (try 0.25); off until checked on ECG-referenced data
     use_force_cancellation: bool = True
     adaptive_filter: bool = True       # False -> fixed 0.5-10 Hz band-pass (v1 behaviour)
     use_wavelet: bool = True
@@ -39,6 +40,7 @@ class PipelineConfig:
     n_harmonics: int = 8
     use_template_sqi: bool = True      # False -> accept every detected beat
     use_cross_channel: bool = True
+    common_beat_timing: bool = True    # cut every site at the reference site's beat feet for morphology
     corr_floor: float = 0.85
     corr_ceiling: float = 0.92
     robust_k: float = 3.5
@@ -108,7 +110,7 @@ def run_pipeline(session: Session, config: PipelineConfig = None,
     C, N = session.ir.shape
 
     pulsatile, _ = to_pulsatile(session.ir, fs)
-    hr = track_heart_rate(pulsatile, fs, session.valid, cfg.hr_range)
+    hr = track_heart_rate(pulsatile, fs, session.valid, cfg.hr_range, subharmonic_kappa=cfg.subharmonic_kappa)
 
     stage = []
     for c in range(C):
@@ -141,14 +143,40 @@ def run_pipeline(session: Session, config: PipelineConfig = None,
         if state is not None:
             state.templates[name] = tmpl
 
-        feats = {}
-        t_ms, ens = None, None
-        if len(table["accepted"]):
-            t_ms, ens, n_ens = ensemble_beat(y, feet, table["accepted"], fs)
-            feats.update(rhythm_features(table))
-            feats.update(perfusion_features(table))
-            feats.update(morphology_features(t_ms, ens))
-            feats["n_ensemble_beats"] = n_ens
-        results.append(ChannelResult(name, pulsatile[c], y, peaks, feet, table, tmpl, t_ms, ens,
-                                     feats, sigma, artifact))
+        results.append(ChannelResult(name, pulsatile[c], y, peaks, feet, table, tmpl, None, None,
+                                     {}, sigma, artifact))
+
+    # Morphology on COMMON beat timing. The sites are ~2 cm apart, so one heartbeat reaches
+    # all of them within a few ms. A distorted site (squeezed artery) can put its own beat
+    # foot at the wrong point of the cycle, which corrupts rise time and notch height. So
+    # every site is cut at the feet of a reference site: the one with the most accepted
+    # beats among those whose own averaged beat has a normal shape.
+    own = []
+    for ch in results:
+        acc = ch.table.get("accepted", np.zeros(0, bool))
+        t_ms, ens, n = ensemble_beat(ch.clean, ch.feet, acc, fs) if len(acc) else (None, None, 0)
+        own.append((t_ms, ens, n, morphology_features(t_ms, ens) if ens is not None else {}))
+    order = sorted(range(C), key=lambda c: -results[c].acceptance)
+    normal = [c for c in order if own[c][3].get("shape_ok") and own[c][2] >= 10]
+    ref = (normal or order)[0] if (cfg.common_beat_timing and C > 1) else None
+
+    for c, ch in enumerate(results):
+        acc = ch.table.get("accepted", np.zeros(0, bool))
+        if not len(acc):
+            continue
+        t_ms, ens, n_ens, morph = own[c]
+        if ref is not None and c != ref:
+            rf, racc = results[ref].feet, results[ref].table["accepted"]
+            # a reference beat counts if this site also accepted a beat whose peak lies in it
+            mine = ch.peaks[:len(acc)][acc]
+            both = np.array([racc[i] and np.any((mine >= rf[i]) & (mine < rf[i + 1])) for i in range(len(racc))])
+            if both.sum() >= 10:
+                t_ms, ens, n_ens = ensemble_beat(ch.clean, rf, both, fs)
+                morph = morphology_features(t_ms, ens)
+        ch.ensemble_t_ms, ch.ensemble = t_ms, ens
+        ch.features.update(rhythm_features(ch.table))
+        ch.features.update(perfusion_features(ch.table))
+        ch.features.update(morph)
+        ch.features["n_ensemble_beats"] = n_ens
+        ch.features["timing_ref"] = results[ref].name if ref is not None else ch.name
     return PipelineResult(fs, hr, results, cfg)
