@@ -12,7 +12,9 @@
 #include "MAX30105.h"
 #include <Adafruit_ADS1X15.h>
 
-const int SDA_PIN = 21, SCL_PIN = 22;
+// Both prototypes use the same firmware: at start-up each {SDA, SCL} pair is tried
+// and the one where the TCA9548A answers is used. #1 = 21/22, #2 = 26/25.
+const int I2C_PINS[][2] = {{21, 22}, {26, 25}, {25, 26}};
 const uint8_t TCA = 0x70, MAXA = 0x57, ADSA = 0x48;
 const int GPIO_PINS[6] = {34, 35, 32, 33, 36, 39};
 
@@ -25,35 +27,65 @@ bool adsOk = false;
 void mux(uint8_t ch) { Wire.beginTransmission(TCA); Wire.write(ch < 8 ? (1 << ch) : 0); Wire.endTransmission(); }
 bool ping(uint8_t a) { Wire.beginTransmission(a); return Wire.endTransmission() == 0; }
 
+// Returns true once the TCA9548A answers on one of the I2C_PINS pairs.
+bool startI2C() {
+  for (auto &p : I2C_PINS) {
+    Wire.end();
+    Wire.begin(p[0], p[1]);
+    Wire.setClock(400000);
+    Wire.beginTransmission(TCA);
+    bool ok = Wire.endTransmission() == 0;
+    Serial.printf("# i2c SDA=%d SCL=%d: TCA9548A %s\n", p[0], p[1], ok ? "found" : "no answer");
+    if (ok) return true;
+  }
+  return false;
+}
+
 void scan(const char *where) {
   Serial.printf("# i2c %s:", where);
   for (uint8_t a = 1; a < 127; a++) if (a != TCA && ping(a)) Serial.printf(" 0x%02X", a);
   Serial.println();
 }
 
+bool startSensor(uint8_t ch) {
+  mux(ch);
+  if (!ping(MAXA) || !ppg[ch].begin(Wire, I2C_SPEED_FAST, MAXA)) return false;
+  // 400 sps, 8x averaging -> 50 samples/s, IR+Red, 411 us, 16384 nA range
+  ppg[ch].setup(0x1F, 8, 2, 400, 411, 16384);
+  Serial.printf("# MAX30102 ch%u: OK, part id 0x%02X, rev %u, die temp %.1f C\n", ch,
+                ppg[ch].readPartID(), ppg[ch].getRevisionID(), ppg[ch].readTemperature());
+  return ppgOk[ch] = true;
+}
+
 void setup() {
   Serial.begin(115200);
   delay(500);
-  Wire.begin(SDA_PIN, SCL_PIN);
-  Wire.setClock(400000);
   analogReadResolution(12);
   Serial.println("# hw_check start");
-  Serial.printf("# TCA9548A at 0x70: %s\n", ping(TCA) ? "yes" : "NO");
-  mux(8);
-  scan("main bus (mux off)");
-  for (uint8_t ch = 0; ch < 3; ch++) {
-    mux(ch);
-    char w[16]; snprintf(w, sizeof w, "mux ch%u", ch); scan(w);
-    if (ping(MAXA) && ppg[ch].begin(Wire, I2C_SPEED_FAST, MAXA)) {
-      // 400 sps, 8x averaging -> 50 samples/s, IR+Red, 411 us, 16384 nA range
-      ppg[ch].setup(0x1F, 8, 2, 400, 411, 16384);
-      ppgOk[ch] = true;
-      Serial.printf("# MAX30102 ch%u: OK, part id 0x%02X, rev %u, die temp %.1f C\n", ch,
-                    ppg[ch].readPartID(), ppg[ch].getRevisionID(), ppg[ch].readTemperature());
-    } else {
-      Serial.printf("# MAX30102 ch%u: NOT FOUND\n", ch);
+  if (!startI2C()) {  // no mux anywhere: list whatever does answer on each pair
+    Serial.println("# TCA9548A at 0x70: NO");
+    for (auto &p : I2C_PINS) {
+      Wire.end();
+      Wire.begin(p[0], p[1]);
+      char w[32]; snprintf(w, sizeof w, "SDA=%d SCL=%d", p[0], p[1]); scan(w);
     }
   }
+  mux(8);
+  scan("main bus (mux off)");
+  for (uint8_t ch = 0; ch < 8; ch++) {  // all 8: a sensor may be on the wrong channel
+    mux(ch);
+    char w[16]; snprintf(w, sizeof w, "mux ch%u", ch); scan(w);
+  }
+  Wire.setClock(50000);                  // answers only when slow = weak pull-ups / long wires
+  for (uint8_t ch = 0; ch < 3; ch++) {
+    mux(ch);
+    int n = 0;
+    for (int k = 0; k < 20; k++) n += ping(MAXA);
+    Serial.printf("# slow bus (50 kHz) ch%u: MAX30102 answered %d/20\n", ch, n);
+  }
+  Wire.setClock(400000);
+  for (uint8_t ch = 0; ch < 3; ch++)
+    if (!startSensor(ch)) Serial.printf("# MAX30102 ch%u: NOT FOUND (retrying every second)\n", ch);
   mux(8);
   adsOk = ads.begin(ADSA, &Wire);
   if (adsOk) { ads.setGain(GAIN_ONE); ads.setDataRate(RATE_ADS1115_860SPS); }
@@ -67,6 +99,11 @@ void loop() {
   if ((int32_t)(now - next) < 0) return;
   next = now + 20;  // 50 Hz
 
+  static uint32_t nextRetry = 0;
+  if (now >= nextRetry) {  // pick up a sensor as soon as its wiring is fixed
+    nextRetry = now + 1000;
+    for (uint8_t ch = 0; ch < 3; ch++) if (!ppgOk[ch]) startSensor(ch);
+  }
   for (uint8_t ch = 0; ch < 3; ch++) {
     if (!ppgOk[ch]) continue;
     mux(ch);

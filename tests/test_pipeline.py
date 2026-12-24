@@ -46,6 +46,19 @@ def test_octave_check_catches_double_rate_lock():
     assert abs(np.median(track_heart_rate(sig, FS).hr_bpm) - 80) < 3                     # fixed by default
 
 
+def test_notch_ignores_ripples_and_distorted_shape_is_flagged():
+    from pulse_core.features import morphology_features
+    t = np.arange(700.0)                                    # one 700 ms beat at 1 kHz
+    g = lambda c, w, h: h * np.exp(-0.5 * ((t - c) / w) ** 2)
+    wave = g(110, 45, 1.0) + g(400, 80, 0.6) + 0.004 * np.sin(2 * np.pi * t / 25) * (t > 300)
+    wave = (wave - wave.min()) / np.ptp(wave)
+    f = morphology_features(t, wave)
+    # the notch is the real dip between the waves (~230 ms), not a ripple near the second wave
+    assert f["shape_ok"] and 180 < f["notch_time_ms"] < 300 and f["diastolic_rel_height"] - f["notch_rel_height"] > 0.3
+    late = g(110, 45, 0.7) + g(500, 60, 1.0)                # second wave taller than the pulse peak
+    assert not morphology_features(t, (late - late.min()) / np.ptp(late))["shape_ok"]
+
+
 def test_dosha_estimate_needs_clean_sites_and_sums_to_100():
     from pulse_core.dosha import DOSHAS, DoshaModel, classical_estimate, session_features
     s, _ = make_session(duration_s=60, seed=2)
@@ -148,6 +161,22 @@ def test_ablation_configs_run():
     for cfg in (PipelineConfig(adaptive_filter=False), PipelineConfig(use_wavelet=False),
                 PipelineConfig(use_template_sqi=False), PipelineConfig(use_force_cancellation=False)):
         assert len(run_pipeline(s, cfg).channels) == 3
+
+
+def test_pulse_check_accepts_one_person_and_rejects_two():
+    from pulse_core.live import pulse_check
+    n = int(12 * FS)
+    ir = {}
+    for seed in (0, 1, 3):                                  # 85, 79 and 55 bpm
+        s, _ = make_session(duration_s=60, seed=seed, motion_bursts=0, force_events=0, dropouts=False)
+        ir[seed] = s.ir[:, 2000:2000 + n]
+        assert pulse_check(ir[seed])["ok"], seed
+    mixed = ir[0].copy()
+    mixed[1] = ir[3][1]                                     # someone else's finger on the middle sensor
+    assert pulse_check(mixed)["message"].startswith("two different")
+    off = ir[0].copy()
+    off[2] = 300
+    assert "no skin contact on Kapha" == pulse_check(off)["message"]
 
 
 if __name__ == "__main__":

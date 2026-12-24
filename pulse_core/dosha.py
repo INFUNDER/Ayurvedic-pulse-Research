@@ -61,7 +61,8 @@ def session_features(result):
     One feature vector per session from a PipelineResult.
     Rhythm features are pooled over usable sites; morphology is kept per site
     (prefix vata_/pitta_/kapha_); site_share_* is each site's share of the total
-    pulse size after dividing out its contact force.
+    pulse size after dividing out its contact force. Without a force reading they stay
+    NaN: raw pulse size mostly shows how hard the strap presses each site.
     """
     feats, usable = {}, []
     for ch in result.channels:
@@ -70,8 +71,12 @@ def session_features(result):
         feats[f"{ch.name}_acceptance"] = acc
         if n >= MIN_BEATS and acc >= MIN_ACCEPTANCE and ch.features:
             usable.append(ch.name)
+            shape_ok = bool(ch.features.get("shape_ok", True))
+            feats[f"{ch.name}_shape_ok"] = float(shape_ok)
             for k in SITE_FEATURES:
-                feats[f"{ch.name}_{k}"] = _f(ch.features.get(k))
+                # a distorted waveform (squeezed artery) keeps its size, not its shape numbers
+                keep = shape_ok or k == "perfusion_index_pct"
+                feats[f"{ch.name}_{k}"] = _f(ch.features.get(k)) if keep else np.nan
     ok = [ch for ch in result.channels if ch.name in usable]
     for k in ("hr_bpm", "cvnn_pct", "rmssd_ms"):
         vals = [_f(ch.features.get(k)) for ch in ok]
@@ -83,7 +88,8 @@ def session_features(result):
     for ch in ok:
         pi = _f(ch.features.get("perfusion_index_pct"))
         force = _f(ch.features.get("contact_force_raw"))
-        size[ch.name] = pi / force if np.isfinite(force) and force > 50 else pi
+        if np.isfinite(force):
+            size[ch.name] = pi / force if force > 50 else pi
     if len(size) == 3 and all(np.isfinite(v) and v > 0 for v in size.values()):
         tot = sum(size.values())
         for name, v in size.items():

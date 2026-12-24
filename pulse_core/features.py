@@ -38,6 +38,23 @@ def ensemble_beat(x, feet, accepted, fs, up_fs=1000.0):
     return np.arange(L) / up_fs * 1000.0, wave, len(beats)
 
 
+def shape_check(wave, sp, notch):
+    """
+    Is this a normal pulse shape, i.e. one whose shape features can be trusted?
+    Seen on the real band (2026-12-11): at the two sites with the highest strap force the
+    averaged beat had a second wave TALLER than the systolic peak, or a dip after the peak
+    that went well below the beat's start. A squeezed artery distorts the waveform, so
+    those sites' rise time / notch / reflection numbers describe the strap, not the pulse.
+    """
+    issues = []
+    if wave[int(0.45 * len(wave)):].max() > wave[sp] + 0.02:
+        issues.append("late wave taller than the pulse peak")
+    # dip measured from the beat's start (foot), as a fraction of the upstroke
+    if notch is not None and (wave[notch] - wave[0]) / max(wave[sp] - wave[0], 1e-9) < -0.15:
+        issues.append("dip after the peak goes below the beat start")
+    return {"shape_ok": not issues, "shape_issue": "; ".join(issues)}
+
+
 def morphology_features(t_ms, wave):
     f = {}
     if wave is None:
@@ -54,12 +71,18 @@ def morphology_features(t_ms, wave):
     f["width_50_ms"] = (above[-1] - above[0]) * dt * 1000 if len(above) else np.nan
     f["max_upslope_per_s"] = float(vpg[:sp + 1].max()) if sp > 0 else np.nan
 
-    # dicrotic notch: first local minimum after the peak, else the APG e-wave (inflection)
-    tail = wave[sp: int(0.85 * len(wave))]
-    mins, _ = find_peaks(-tail)
-    notch = None
-    if len(mins):
-        notch = sp + int(mins[0])
+    # dicrotic notch: the lowest point between the systolic peak and the diastolic peak
+    # (the tallest clear local maximum after it), else the APG e-wave (inflection).
+    # The old rule, "first local minimum after the peak", caught small ripples just before
+    # the diastolic peak on the real band (notch ~= diastolic height, 2026-12-11). Smaller
+    # prominence thresholds score a little better on the benchmark but catch those ripples.
+    end = int(0.85 * len(wave))
+    notch = dp = None
+    maxs, _ = find_peaks(wave[sp + 1:end], prominence=0.02)
+    if len(maxs):
+        dp = sp + 1 + int(maxs[np.argmax(wave[sp + 1 + maxs])])
+        notch = sp + int(np.argmin(wave[sp:dp + 1]))
+    if notch is not None:
         f["notch_type"] = "minimum"
     else:
         e_peaks, _ = find_peaks(apg[sp: int(0.85 * len(wave))])
@@ -69,13 +92,13 @@ def morphology_features(t_ms, wave):
     if notch is not None:
         f["notch_time_ms"] = t_ms[notch]
         f["notch_rel_height"] = float(wave[notch])  # wave is 0..1, so already h_notch/h_peak
-        maxs, _ = find_peaks(wave[notch:])
-        if len(maxs):
-            dp = notch + int(maxs[0])
+        if dp is not None:
             f["diastolic_rel_height"] = float(wave[dp])   # reflection index
             f["delta_t_ms"] = t_ms[dp] - t_ms[sp]         # Stiffness Index = height / delta_t
         area = np.trapezoid(wave, dx=dt)
         f["systolic_area_ratio"] = float(np.trapezoid(wave[:notch], dx=dt) / area) if area > 0 else np.nan
+
+    f.update(shape_check(wave, sp, notch))
 
     # APG a/b/c/d/e waves on the systolic upstroke + early decline
     a_i = int(np.argmax(apg[:sp + 1])) if sp > 0 else 0

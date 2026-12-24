@@ -9,3 +9,7 @@ results/
 data/sessions/
 data/vitaldb_clinical/
 data/hw_check/
+data/demo/
+
+# made by start.py
+.venv/
